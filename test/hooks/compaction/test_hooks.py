@@ -293,6 +293,19 @@ class TestCompactionHook:
             _hook(_RecordingCompactor()).run(make_state(messages=messages, context_tokens=800))
         assert "TokenCounter estimated more tokens for the messages" in caplog.text
 
+    def test_clamps_negative_overhead_when_token_counter_overestimates(self):
+        counter = FakeCounter()
+        messages = [ChatMessage.from_user("x" * 4000), ChatMessage.from_assistant("y" * 400)]
+        compacted = [ChatMessage.from_assistant("short")]
+        compactor = _RecordingCompactor(result=compacted)
+        state = make_state(messages=messages, context_tokens=800)
+
+        _hook(compactor, token_counter=counter, context_window=1000, compact_to=0.4).run(state=state)
+
+        assert compactor.targets[0] == int(1000 * 0.4)
+        assert state.data["context_tokens"] == counter.count(messages=compacted)
+        assert state.data["context_tokens"] > 0
+
     def test_rewrites_messages_and_re_estimates_context_tokens(self):
         counter = FakeCounter()
         hook = _hook(token_counter=counter)
