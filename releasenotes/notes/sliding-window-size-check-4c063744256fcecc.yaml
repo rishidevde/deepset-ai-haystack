@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    `SlidingWindowCompactor.compact` now returns `None` when inserting its omission note fails to reduce the conversation token count below the input size.
