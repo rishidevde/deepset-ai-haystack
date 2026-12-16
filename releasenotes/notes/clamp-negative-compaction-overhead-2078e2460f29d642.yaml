@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    `CompactionHook._target_tokens` now clamps negative non-message overhead to `0` after logging an overestimation warning, preventing `target_tokens` inflation and negative `context_tokens` in Agent `State`.
