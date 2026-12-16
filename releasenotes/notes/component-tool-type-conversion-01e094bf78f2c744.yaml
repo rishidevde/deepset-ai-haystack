@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    `ComponentTool` and `_resolve_type` now resolve nested `Annotated` and `Optional` wrappers, convert `collections.abc.Sequence[T]` dataclass inputs consistently with `list[T]`, and deserialize matching `from_dict` union arms (such as `ChatMessage | str`) on dictionary inputs.
