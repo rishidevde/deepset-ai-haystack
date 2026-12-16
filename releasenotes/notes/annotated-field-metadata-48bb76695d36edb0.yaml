@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    `create_tool_from_function` and `@tool` now extract only `str` metadata from `Annotated` parameters and preserve descriptions already populated by `pydantic.Field(description=...)`, preventing `FieldInfo` objects from failing JSON schema validation.
