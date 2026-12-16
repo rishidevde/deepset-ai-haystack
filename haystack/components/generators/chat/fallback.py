@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from haystack import component, default_from_dict, default_to_dict, logging
 from haystack.components.generators.chat.types import ChatGenerator
 from haystack.components.generators.utils import _normalize_messages, _trace_chat_generator_run
 from haystack.core.serialization import component_to_dict
-from haystack.dataclasses import ChatMessage, StreamingCallbackT
+from haystack.dataclasses import ChatMessage, StreamingCallbackT, StreamingChunk
+from haystack.dataclasses.streaming_chunk import _invoke_streaming_callback, _is_callable_async_compatible
 from haystack.tools import ToolsType
 from haystack.utils.async_utils import _execute_component_async
 from haystack.utils.deserialization import deserialize_component_inplace
@@ -172,11 +174,27 @@ class FallbackChatGenerator:
         tools: ToolsType | None,
         streaming_callback: StreamingCallbackT | None,
     ) -> dict[str, Any]:
+        callback_for_gen = streaming_callback
+        # `_execute_component_async` dispatches sync-only generators in a worker thread via `to_thread`; bridge an async
+        # streaming callback back to the running event loop so sync `select_streaming_callback` accepts it and live
+        # chunks reach consumers (e.g. `Pipeline.stream`) in order.
+        if (
+            streaming_callback is not None
+            and not callable(getattr(gen, "run_async", None))
+            and _is_callable_async_compatible(streaming_callback)
+        ):
+            loop = asyncio.get_running_loop()
+
+            def _sync_callback(chunk: StreamingChunk) -> None:
+                asyncio.run_coroutine_threadsafe(_invoke_streaming_callback(streaming_callback, chunk), loop).result()
+
+            callback_for_gen = _sync_callback
+
         generator_inputs = {
             "messages": messages,
             "generation_kwargs": generation_kwargs,
             "tools": tools,
-            "streaming_callback": streaming_callback,
+            "streaming_callback": callback_for_gen,
         }
         with _trace_chat_generator_run(chat_generator=gen, generator_inputs=generator_inputs):
             return await _execute_component_async(component_instance=gen, **generator_inputs)

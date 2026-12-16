@@ -9,7 +9,7 @@ import pytest
 
 from haystack import Pipeline, component, default_from_dict, default_to_dict
 from haystack.components.generators.chat.fallback import FallbackChatGenerator
-from haystack.dataclasses import ChatMessage, StreamingCallbackT, StreamingChunk
+from haystack.dataclasses import ChatMessage, StreamingCallbackT, StreamingChunk, select_streaming_callback
 from haystack.tools import ToolsType
 
 
@@ -88,6 +88,26 @@ class CustomGeneratorWithoutSerDe:
         streaming_callback: StreamingCallbackT | None = None,
     ) -> dict[str, Any]:
         return {"replies": [ChatMessage.from_assistant(self.text)], "meta": {}}
+
+
+@component
+class _DummySyncOnlyStreamingGen:
+    def __init__(self, chunks: list[str] | None = None):
+        self.chunks = chunks or ["chunk-1", "chunk-2"]
+
+    @component.output_types(replies=list[ChatMessage], meta=dict[str, Any])
+    def run(
+        self,
+        messages: list[ChatMessage],
+        generation_kwargs: dict[str, Any] | None = None,
+        tools: ToolsType | None = None,
+        streaming_callback: StreamingCallbackT | None = None,
+    ) -> dict[str, Any]:
+        callback = select_streaming_callback(None, streaming_callback, requires_async=False)
+        if callback is not None:
+            for chunk in self.chunks:
+                callback(StreamingChunk(content=chunk))
+        return {"replies": [ChatMessage.from_assistant("".join(self.chunks))], "meta": {}}
 
 
 class TestInitSerde:
@@ -264,6 +284,28 @@ class TestRunAsync:
         gen = FallbackChatGenerator(chat_generators=[_DummySuccessGen()])
         await gen.run_async([ChatMessage.from_user("hi")], streaming_callback=callback)
         callback.assert_called_once_with(StreamingChunk(content="ok"))
+
+    async def test_run_async_bridges_async_callback_for_sync_only_generator(self):
+        received: list[str] = []
+
+        async def async_callback(chunk: StreamingChunk) -> None:
+            received.append(chunk.content)
+
+        gen = FallbackChatGenerator(chat_generators=[_DummyFailGen(), _DummySyncOnlyStreamingGen(["hello ", "world"])])
+        result = await gen.run_async([ChatMessage.from_user("hi")], streaming_callback=async_callback)
+        replies = result["replies"]
+        assert isinstance(replies, list)
+        assert replies[0].text == "hello world"
+        assert received == ["hello ", "world"]
+
+    async def test_pipeline_stream_with_sync_only_generator(self):
+        pipe = Pipeline()
+        pipe.add_component("llm", FallbackChatGenerator(chat_generators=[_DummySyncOnlyStreamingGen(["a", "b"])]))
+
+        handle = pipe.stream({"llm": {"messages": [ChatMessage.from_user("hi")]}})
+        streamed = [chunk.content async for chunk in handle]
+        assert streamed == ["a", "b"]
+        assert handle.result["llm"]["replies"][0].text == "ab"
 
     @pytest.mark.parametrize(
         ("finish_reason", "options"),
