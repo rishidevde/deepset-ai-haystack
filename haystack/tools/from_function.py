@@ -179,7 +179,11 @@ def create_tool_from_function(
         fields[param_name] = (annotation, default)
 
         if hasattr(annotation, "__metadata__"):
-            descriptions[param_name] = annotation.__metadata__[0]
+            # `Annotated` metadata may carry non-string objects such as `pydantic.Field(...)` or `annotated_types`
+            # constraints; only extract string metadata as a fallback description.
+            string_metadata = next((meta for meta in annotation.__metadata__ if isinstance(meta, str)), None)
+            if string_metadata is not None:
+                descriptions[param_name] = string_metadata
 
     # create Pydantic model and generate JSON schema
     try:
@@ -193,10 +197,10 @@ def create_tool_from_function(
     # see https://github.com/pydantic/pydantic/discussions/8504
     _remove_title_from_schema(schema)
 
-    # add parameters descriptions to the schema
+    # add parameters descriptions to the schema (preserving descriptions already set via e.g. pydantic.Field)
     for param_name, param_description in descriptions.items():
         if param_name in schema["properties"]:
-            schema["properties"][param_name]["description"] = param_description
+            schema["properties"][param_name].setdefault("description", param_description)
 
     is_async = inspect.iscoroutinefunction(function)
 

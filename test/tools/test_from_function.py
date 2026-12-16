@@ -144,6 +144,35 @@ def test_from_function_annotated():
     }
 
 
+def _search_items_with_field_metadata(
+    query: Annotated[str, Field(min_length=1, description="Search query string")],
+    limit: Annotated[int, Field(gt=0)] = 10,
+    offset: Annotated[int, Field(ge=0), "Zero-based offset"] = 0,
+    mode: Annotated[str, Field(description="Field mode"), "Fallback mode"] = "fast",
+) -> str:
+    """Search items."""
+    return f"{query}:{limit}:{offset}:{mode}"
+
+
+def test_from_function_annotated_with_pydantic_field_and_non_string_metadata():
+    created_tool = create_tool_from_function(function=_search_items_with_field_metadata)
+
+    assert created_tool.parameters == {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "minLength": 1, "description": "Search query string"},
+            "limit": {"type": "integer", "exclusiveMinimum": 0, "default": 10},
+            "offset": {"type": "integer", "minimum": 0, "description": "Zero-based offset", "default": 0},
+            "mode": {"type": "string", "description": "Field mode", "default": "fast"},
+        },
+        "required": ["query"],
+    }
+    jsonschema.Draft202012Validator.check_schema(created_tool.parameters)
+    round_tripped = Tool.from_dict(created_tool.to_dict())
+    assert round_tripped.parameters == created_tool.parameters
+    assert round_tripped.invoke(query="haystack") == "haystack:10:0:fast"
+
+
 def test_from_function_with_postponed_annotations():
     # String annotations are what `from __future__ import annotations` turns every annotation into.
     def function_with_postponed_annotations(
