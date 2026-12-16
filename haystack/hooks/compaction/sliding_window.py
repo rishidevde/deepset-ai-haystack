@@ -301,7 +301,8 @@ class SlidingWindowCompactor(Compactor):
         :returns: The conversation that survived, with an omission note if configured standing where the removed
             messages used to sit; or None when there is nothing to remove but an earlier note.
         """
-        if token_counter.count(messages=messages) <= target_tokens:
+        original_tokens = token_counter.count(messages=messages)
+        if original_tokens <= target_tokens:
             return None
         kept, note_index, removable = _task_and_step_split(
             messages=messages,
@@ -330,7 +331,11 @@ class SlidingWindowCompactor(Compactor):
                 }
             },
         )
-        return [*kept[:note_index], note, *kept[note_index:]]
+        compacted = [*kept[:note_index], note, *kept[note_index:]]
+        # An omission note can outweigh short removed messages; decline unless compaction shrinks the conversation.
+        if token_counter.count(messages=compacted) >= original_tokens:
+            return None
+        return compacted
 
     def to_dict(self) -> dict[str, Any]:
         """
