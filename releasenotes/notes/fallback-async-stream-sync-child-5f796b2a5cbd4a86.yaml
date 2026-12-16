@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    `FallbackChatGenerator.run_async` and `Pipeline.stream()` now bridge async streaming callbacks to a thread-safe synchronous wrapper when delegating to a wrapped generator that only implements synchronous `run()`.
