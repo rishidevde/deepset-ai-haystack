@@ -20,6 +20,7 @@ from haystack.hooks.compaction.utils import (
     _messages_at,
     _messages_except,
 )
+from haystack.hooks.utils import _is_system_reminder
 from haystack.token_counters import TokenCounter
 from haystack.token_counters.utils import _rendered_conversation
 from haystack.utils.async_utils import _execute_component_async
@@ -93,9 +94,11 @@ def _attachment_placeholder(content: ChatMessageContentT) -> str:
 
 
 def _summary_transcript(messages: list[ChatMessage]) -> str:
-    """Render messages for the summarizer, distinguishing synthetic summaries and linking tool calls to results."""
+    """Render messages for the summarizer, distinguishing synthetic summaries and skipping transient reminders."""
     rendered = []
     for message in messages:
+        if _is_system_reminder(message=message):
+            continue
         if _is_compaction_message(message=message, strategy=_STRATEGY):
             text = message.text or ""
             opening = "<conversation_summary>"
@@ -113,6 +116,42 @@ def _summary_transcript(messages: list[ChatMessage]) -> str:
 def _previous_summary_indices(messages: list[ChatMessage], start: int, end: int) -> list[int]:
     """Return the positions of the summaries an earlier compaction left in a bounded part of a conversation."""
     return [index for index in range(start, end) if _is_compaction_message(message=messages[index], strategy=_STRATEGY)]
+
+
+def _attach_preceding_reminders(messages: list[ChatMessage], groups: list[list[int]], start: int) -> list[list[int]]:
+    """Attach preceding system reminders to each step group so summarized steps retire their stale reminders."""
+    attached: list[list[int]] = []
+    previous_end = start
+    for group in groups:
+        reminders = [index for index in range(previous_end, group[0]) if _is_system_reminder(message=messages[index])]
+        attached.append([*reminders, *group])
+        previous_end = group[-1] + 1
+    return attached
+
+
+def _select_summaries_to_merge(
+    messages: list[ChatMessage],
+    summary_indices: list[int],
+    target_tokens: int,
+    summary_tokens: int,
+    token_counter: TokenCounter,
+) -> list[int]:
+    """Select at least two oldest summaries to merge along with any stale system reminders trapped between them."""
+    selected_summaries = _groups_to_summarize(
+        messages=messages,
+        groups=[[index] for index in summary_indices],
+        target_tokens=target_tokens,
+        summary_tokens=summary_tokens,
+        token_counter=token_counter,
+    )
+    # Combining one summary would only rewrite it, so always select at least two.
+    chosen = summary_indices[: max(len(selected_summaries), 2)]
+    chosen_set = set(chosen)
+    return [
+        index
+        for index in range(chosen[0], chosen[-1] + 1)
+        if index in chosen_set or _is_system_reminder(message=messages[index])
+    ]
 
 
 def _groups_to_summarize(
@@ -366,19 +405,19 @@ class SummarizationCompactor(Compactor):
         # Tier 2. History is nothing but summaries now, so combine only as many of the oldest as the target requires.
         history_summaries = _previous_summary_indices(messages=messages, start=system_end, end=history_end)
         if len(history_summaries) > 1:
-            selected_summaries = _groups_to_summarize(
+            return _select_summaries_to_merge(
                 messages=messages,
-                groups=[[index] for index in history_summaries],
+                summary_indices=history_summaries,
                 target_tokens=target_tokens,
                 summary_tokens=self.approximate_summary_tokens,
                 token_counter=token_counter,
             )
-            # Combining one summary would only rewrite it, so always select at least two.
-            return history_summaries[: max(len(selected_summaries), 2)]
 
         # History is exhausted, so the current task has to be summarized.
-        current_agent_steps = _current_agent_step_groups(
-            messages=messages, system_end=system_end, task_index=task_index
+        current_agent_steps = _attach_preceding_reminders(
+            messages=messages,
+            groups=_current_agent_step_groups(messages=messages, system_end=system_end, task_index=task_index),
+            start=task_start,
         )
         eligible_steps = current_agent_steps[: max(len(current_agent_steps) - self.min_keep_steps, 0)]
 
@@ -396,15 +435,13 @@ class SummarizationCompactor(Compactor):
         # summaries.
         task_summaries = _previous_summary_indices(messages=messages, start=task_start, end=len(messages))
         if len(task_summaries) > 1:
-            selected_summaries = _groups_to_summarize(
+            return _select_summaries_to_merge(
                 messages=messages,
-                groups=[[index] for index in task_summaries],
+                summary_indices=task_summaries,
                 target_tokens=target_tokens,
                 summary_tokens=self.approximate_summary_tokens,
                 token_counter=token_counter,
             )
-            # Combining one summary would only rewrite it, so always select at least two.
-            return task_summaries[: max(len(selected_summaries), 2)]
 
         # The conversation is down to what this compactor always keeps, so it cannot shrink any further.
         return None

@@ -11,6 +11,7 @@ from haystack.dataclasses import ChatMessage, FileContent, ImageContent, TextCon
 from haystack.hooks.compaction import CompactionHook, SummarizationCompactor
 from haystack.hooks.compaction.summarization import _attachment_placeholder
 from haystack.hooks.compaction.utils import _COMPACTION_META_KEY
+from haystack.hooks.utils import _SYSTEM_REMINDER_META_KEY
 from test.hooks.compaction.helpers import FakeCounter, fresh_conversation_with_two_steps, tool_call, tool_result
 
 pytestmark = pytest.mark.filterwarnings("ignore::haystack.utils.experimental.ExperimentalWarning")
@@ -511,6 +512,57 @@ class TestSummarizationCompactorInAgent:
         assert any(message.text == "current task" for message in compacted)
         assert summaries(messages=compacted) == [summary(text="summary", summarized_messages=2)]
         assert all("old question" not in (message.text or "") for message in compacted)
+
+    def test_folds_stale_system_reminders_when_summarizing_steps_and_merging_summaries(self):
+        old_step_reminder = ChatMessage.from_user(
+            text="5 of 5 steps remaining.", meta={_SYSTEM_REMINDER_META_KEY: True}
+        )
+        between_summaries_reminder = ChatMessage.from_user(
+            text="4 of 5 steps remaining.", meta={_SYSTEM_REMINDER_META_KEY: True}
+        )
+        pending_reminder = ChatMessage.from_user(text="1 of 5 steps remaining.", meta={_SYSTEM_REMINDER_META_KEY: True})
+        messages = [
+            ChatMessage.from_system("rules"),
+            ChatMessage.from_user("current task"),
+            summary(text="first step summary " * 20),
+            between_summaries_reminder,
+            summary(text="second step summary " * 20),
+            old_step_reminder,
+            tool_call("old"),
+            tool_result("old result " * 30, call_id="old"),
+            tool_call("recent"),
+            tool_result("recent result", call_id="recent"),
+            pending_reminder,
+        ]
+        # Budget forces Tier 3 (`old` step + `5 of 5`) then Tier 4 (merging both summaries + `4 of 5`), keeping `recent`
+        # and `1 of 5`.
+        generator, prompts = summarizer("third summary", "merged summary")
+        compacted = SummarizationCompactor(
+            chat_generator=generator, min_keep_steps=1, approximate_summary_tokens=1
+        ).compact(messages=messages, target_tokens=1, token_counter=COUNTER)
+
+        assert compacted is not None
+        assert "5 of 5 steps remaining." not in "\n".join(prompts)
+        assert "4 of 5 steps remaining." not in "\n".join(prompts)
+        assert [m.text for m in compacted if m.meta.get(_SYSTEM_REMINDER_META_KEY)] == ["1 of 5 steps remaining."]
+        assert compacted[-1] == pending_reminder
+
+    def test_folds_between_summary_reminder_in_historical_summaries(self):
+        stale_reminder = ChatMessage.from_user(text="3 steps remaining.", meta={_SYSTEM_REMINDER_META_KEY: True})
+        messages = [
+            ChatMessage.from_system("rules"),
+            summary(text="first history " * 20),
+            stale_reminder,
+            summary(text="second history " * 20),
+            ChatMessage.from_user("current task"),
+        ]
+        generator, prompts = summarizer("merged history")
+        compacted = SummarizationCompactor(chat_generator=generator, approximate_summary_tokens=1).compact(
+            messages=messages, target_tokens=1, token_counter=COUNTER
+        )
+
+        assert compacted == [messages[0], summary(text="merged history", summarized_messages=3), messages[-1]]
+        assert "3 steps remaining." not in prompts[0]
 
 
 class TestSummarizationCompactorAsync:
