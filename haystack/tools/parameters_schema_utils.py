@@ -37,6 +37,24 @@ def _unwrap_optional(type_hint: Any) -> Any:
     return type_hint
 
 
+def _unwrap_type_wrappers(type_hint: Any) -> Any:
+    """
+    Unwrap nested ``Annotated`` and ``Optional`` wrappers to get the underlying type.
+
+    :param type_hint: The type hint to unwrap.
+    :returns: The unwrapped underlying type hint.
+    """
+    while True:
+        if get_origin(type_hint) is Annotated:
+            type_hint = get_args(type_hint)[0]
+            continue
+        unwrapped = _unwrap_optional(type_hint)
+        if unwrapped is not type_hint:
+            type_hint = unwrapped
+            continue
+        return type_hint
+
+
 def _is_state_annotation(annotation: Any) -> bool:
     """Recognize State through Annotated and optional wrappers."""
     if get_origin(annotation) is Annotated:
@@ -267,6 +285,10 @@ def _resolve_type(_type: Any, *, converting: frozenset[type] = frozenset()) -> A
 
     origin = get_origin(_type)
     args = get_args(_type)
+
+    if origin is Annotated:
+        resolved_inner = _resolve_type(args[0], converting=converting)
+        return Annotated[(resolved_inner, *args[1:])]
 
     if origin is list:
         return list[_resolve_type(args[0], converting=converting) if args else Any]  # type: ignore[misc]

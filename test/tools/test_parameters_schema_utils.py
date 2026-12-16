@@ -11,7 +11,7 @@ from pydantic import Field, create_model
 from haystack.components.agents import State
 from haystack.dataclasses import ByteStream, ChatMessage, Document, TextContent, ToolCall, ToolCallResult
 from haystack.tools.from_function import _remove_title_from_schema
-from haystack.tools.parameters_schema_utils import _is_state_annotation, _resolve_type
+from haystack.tools.parameters_schema_utils import _is_state_annotation, _resolve_type, _unwrap_type_wrappers
 
 BYTE_STREAM_SCHEMA = {
     "type": "object",
@@ -419,3 +419,20 @@ def test_resolve_type_pep_604():
 )
 def test_is_state_annotation(annotation: Any, expected: bool) -> None:
     assert _is_state_annotation(annotation) is expected
+
+
+def test_resolve_type_annotated_and_unwrap_wrappers() -> None:
+    resolved_msg = _resolve_type(Annotated[ChatMessage, "A single message"])
+    model = create_model("run", message=(resolved_msg, Field(default=..., description="Input message")))
+    schema = model.model_json_schema()
+    _remove_title_from_schema(schema)
+    assert schema["$defs"]["ChatMessage"] == CHAT_MESSAGE_SCHEMA
+
+    resolved_opt = _resolve_type(Annotated[Document, "An optional document"] | None)
+    opt_model = create_model("run", document=(resolved_opt, Field(default=None, description="Optional document")))
+    assert "Document" in opt_model.model_json_schema()["$defs"]
+
+    assert _unwrap_type_wrappers(Annotated[list[ChatMessage], "msgs"]) == list[ChatMessage]
+    assert _unwrap_type_wrappers(Annotated[list[ChatMessage], "msgs"] | None) == list[ChatMessage]
+    assert _unwrap_type_wrappers(Annotated[list[ChatMessage] | None, "msgs"]) == list[ChatMessage]
+    assert _unwrap_type_wrappers(str | int) == (str | int)

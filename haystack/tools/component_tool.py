@@ -2,13 +2,14 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, get_args, get_origin
 
 from pydantic import Field, TypeAdapter, create_model
 
 from haystack import logging
 from haystack.core.component import Component
+from haystack.core.errors import DeserializationError
 from haystack.core.serialization import component_to_dict, generate_qualified_class_name
 from haystack.tools import Tool
 from haystack.tools.errors import SchemaGenerationError
@@ -18,7 +19,7 @@ from haystack.tools.parameters_schema_utils import (
     _get_component_param_descriptions,
     _is_state_annotation,
     _resolve_type,
-    _unwrap_optional,
+    _unwrap_type_wrappers,
 )
 from haystack.tools.tool import (
     _deserialize_outputs_to_state,
@@ -429,25 +430,38 @@ class ComponentTool(Tool):
         :returns:
             The converted parameter value.
         """
-        # We unwrap optional types so we can support types like messages: list[ChatMessage] | None
-        unwrapped_param_type = _unwrap_optional(param_type)
+        # Unwrap Annotated and Optional wrappers so we support types like
+        # Annotated[list[ChatMessage], "desc"] or Sequence[ChatMessage] | None.
+        unwrapped_param_type = _unwrap_type_wrappers(param_type)
 
-        # We handle union types (e.g. list[ChatMessage] | str) by extracting the list[T] arm that has
-        # from_dict, so the conversion below works the same as for plain list[T]. Other arms like str
-        # need no special handling and fall through to Pydantic or the plain return at the end.
+        # Handle union types by selecting a Sequence/list[from_dict] arm for list values or trying
+        # from_dict arms for dict values, falling back to Pydantic validation on mismatch.
         if _is_union_type(unwrapped_param_type):
-            list_arms = [
-                a
-                for a in get_args(unwrapped_param_type)
-                if get_origin(a) is list and get_args(a) and hasattr(get_args(a)[0], "from_dict")
-            ]
-            unwrapped_param_type = list_arms[0] if list_arms else unwrapped_param_type
+            union_arms = [_unwrap_type_wrappers(arm) for arm in get_args(unwrapped_param_type)]
+            if isinstance(param_value, list):
+                list_arms = [
+                    arm
+                    for arm in union_arms
+                    if get_origin(arm) in (list, Sequence)
+                    and get_args(arm)
+                    and hasattr(_unwrap_type_wrappers(get_args(arm)[0]), "from_dict")
+                ]
+                if list_arms:
+                    unwrapped_param_type = list_arms[0]
+            elif isinstance(param_value, dict):
+                for arm in union_arms:
+                    if hasattr(arm, "from_dict"):
+                        try:
+                            return arm.from_dict(param_value)
+                        except (DeserializationError, KeyError, TypeError, ValueError):
+                            continue
 
-        # We support calling from_dict on target types that have it, even if they are wrapped in a list.
-        # This allows us to support lists of dataclasses as well as single dataclass inputs.
-        target_type = (
-            get_args(unwrapped_param_type)[0] if get_origin(unwrapped_param_type) is list else unwrapped_param_type
-        )
+        # We support calling from_dict on target types that have it, even when wrapped in list or Sequence.
+        # This allows us to support sequences of dataclasses as well as single dataclass inputs.
+        if get_origin(unwrapped_param_type) in (list, Sequence) and get_args(unwrapped_param_type):
+            target_type = _unwrap_type_wrappers(get_args(unwrapped_param_type)[0])
+        else:
+            target_type = unwrapped_param_type
         if hasattr(target_type, "from_dict"):
             if isinstance(param_value, list):
                 return [target_type.from_dict(item) if isinstance(item, dict) else item for item in param_value]

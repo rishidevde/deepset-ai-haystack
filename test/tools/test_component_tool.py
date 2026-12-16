@@ -4,7 +4,7 @@
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any
@@ -790,6 +790,48 @@ class TestComponentTool:
         tool = ComponentTool(component=ComponentWithUnionMessages())
         result = tool._convert_param([{"role": "user", "content": "Hello"}], list[ChatMessage] | str)  # type: ignore[arg-type]
         assert result == [ChatMessage.from_user("Hello")]
+
+    def test_invoke_with_sequence_annotated_and_union_dataclass_params(self):
+        tool = ComponentTool(component=_ComponentWithFlexibleMessageParams())
+        user_msg_dict = ChatMessage.from_user("Hello").to_dict()
+
+        assert tool.invoke(
+            seq_messages=[user_msg_dict],
+            annotated_messages=[user_msg_dict],
+            msg_or_str=user_msg_dict,
+            msg_or_dict={"other": "value"},
+        ) == {"reply": "seq=1,annotated=1,msg=Hello,raw=value"}
+        assert tool.invoke(
+            seq_messages=[user_msg_dict],
+            annotated_messages=[user_msg_dict],
+            msg_or_str="plain text",
+            msg_or_dict=user_msg_dict,
+        ) == {"reply": "seq=1,annotated=1,str=plain text,msg=Hello"}
+
+        round_tripped = ComponentTool.from_dict(tool.to_dict())
+        assert round_tripped.invoke(
+            seq_messages=[user_msg_dict], annotated_messages=[user_msg_dict], msg_or_str=user_msg_dict
+        ) == {"reply": "seq=1,annotated=1,msg=Hello,none"}
+
+
+@component
+class _ComponentWithFlexibleMessageParams:
+    @component.output_types(reply=str)
+    def run(
+        self,
+        seq_messages: Sequence[ChatMessage],
+        annotated_messages: Annotated[list[ChatMessage], "List of messages"],
+        msg_or_str: ChatMessage | str,
+        msg_or_dict: ChatMessage | dict[str, Any] | None = None,
+    ) -> dict[str, str]:
+        msg_part = f"msg={msg_or_str.text}" if isinstance(msg_or_str, ChatMessage) else f"str={msg_or_str}"
+        if isinstance(msg_or_dict, ChatMessage):
+            dict_part = f"msg={msg_or_dict.text}"
+        elif isinstance(msg_or_dict, dict):
+            dict_part = f"raw={msg_or_dict.get('other')}"
+        else:
+            dict_part = "none"
+        return {"reply": (f"seq={len(seq_messages)},annotated={len(annotated_messages)},{msg_part},{dict_part}")}
 
 
 def _agent_tool_messages(result: dict[str, Any]) -> list[ChatMessage]:
