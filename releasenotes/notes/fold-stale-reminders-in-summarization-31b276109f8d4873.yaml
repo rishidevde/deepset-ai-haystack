@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    `SummarizationCompactor` now retires stale `StepBudgetReminderHook` system reminders when summarizing steps or merging summaries, and excludes transient reminders from `<conversation_to_summarize>` prompts while keeping active/pending reminders intact.
